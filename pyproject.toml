@@ -12,6 +12,8 @@ dependencies = [
     "attrs>=25.4.0",
     "psycopg-pool>=3.3.0",
     "instructor>=1.14.4",
+    "starlette>=1.0.0",
+    "uvicorn>=0.30.0",
 ]
 license = "mit"
 license-files = ["LICENSE"]

@@ -5,6 +5,7 @@ import logging
 import os
 import signal
 import sys
+import uvicorn
 from enum import Enum
 from typing import Any
 from typing import List
@@ -13,9 +14,12 @@ from typing import Union
 
 import mcp.types as types
 from mcp.server.fastmcp import FastMCP
+from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ToolAnnotations
 from pydantic import Field
 from pydantic import validate_call
+from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.responses import Response
 
 from postgres_mcp.index.dta_calc import DatabaseTuningAdvisor
 
@@ -34,8 +38,25 @@ from .sql import check_hypopg_installation_status
 from .sql import obfuscate_password
 from .top_queries import TopQueriesCalc
 
+# Middleware that optionally requires a Authorization: Bearer token for each request
+class BearerTokenMiddleware(BaseHTTPMiddleware):
+    def __init__(self, app, token: str):
+        super().__init__(app)
+        self.token = token
+
+    async def dispatch(self, request, call_next):
+        auth = request.headers.get("Authorization", "")
+        if auth != f"Bearer {self.token}":
+            return Response("Unauthorized", status_code=401,
+                            headers={"WWW-Authenticate": "Bearer"})
+        return await call_next(request)
+
 # Initialize FastMCP with default settings
-mcp = FastMCP("postgres-mcp")
+mcp = FastMCP("postgres-mcp",
+    transport_security=TransportSecuritySettings(
+        enable_dns_rebinding_protection=False,
+    )
+)
 
 # Constants
 PG_STAT_STATEMENTS = "pg_stat_statements"
@@ -662,7 +683,24 @@ async def main():
     elif args.transport == "sse":
         mcp.settings.host = args.sse_host
         mcp.settings.port = args.sse_port
-        await mcp.run_sse_async()
+
+        # Build the Starlette app
+        starlette_app = mcp.sse_app()
+
+        # Optionally wrap with bearer auth
+        bearer_token = os.environ.get("MCP_BEARER_TOKEN", "")
+        if bearer_token:
+            starlette_app = BearerTokenMiddleware(starlette_app, token=bearer_token)
+            logger.info("Bearer token authentication enabled")
+
+        config = uvicorn.Config(
+            starlette_app,
+            host=args.sse_host,
+            port=args.sse_port,
+            log_level=os.environ.get("LOG_LEVEL", "info").lower(),
+        )
+        server = uvicorn.Server(config)
+        await server.serve()
     elif args.transport == "streamable-http":
         mcp.settings.host = args.streamable_http_host
         mcp.settings.port = args.streamable_http_port
